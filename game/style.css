@@ -1,0 +1,75 @@
+/* Lantern Deep — page frame. The game is one canvas; this sheet only
+   centres it on a deep-water backdrop and keeps it crisp at any size. */
+
+:root {
+  --abyss: #07182b;
+  --abyss-edge: #020a16;
+  --parchment: #f4e7c3;
+  --brass: #c9962e;
+  --lantern: #ffb84d;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1200px 700px at 50% 28%, #123a56 0%, var(--abyss) 55%, var(--abyss-edge) 100%);
+  color: var(--parchment);
+  font-family: Georgia, "Times New Roman", serif;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  overflow: hidden;
+}
+
+#stage {
+  position: relative;
+  line-height: 0;
+}
+
+#game-canvas {
+  width: min(100vw, calc(100vh * 16 / 9));
+  height: auto;
+  aspect-ratio: 16 / 9;
+  display: block;
+  border: 3px solid var(--brass);
+  border-radius: 10px;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.65),
+    0 0 0 6px rgba(7, 24, 43, 0.9),
+    0 0 90px rgba(255, 184, 77, 0.18);
+  background: var(--abyss);
+  outline: none;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+
+#game-canvas:focus-visible {
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.65),
+    0 0 0 6px rgba(7, 24, 43, 0.9),
+    0 0 0 9px rgba(255, 184, 77, 0.75),
+    0 0 90px rgba(255, 184, 77, 0.3);
+}
+
+#fallback-note {
+  position: absolute;
+  left: 50%;
+  bottom: -2.6rem;
+  transform: translateX(-50%);
+  width: min(92vw, 920px);
+  margin: 0;
+  line-height: 1.45;
+  text-align: center;
+  font-size: 0.92rem;
+  color: rgba(244, 231, 195, 0.72);
+}
