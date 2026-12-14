@@ -1,43 +1,24 @@
-// ocean.js — the living water beside the pier.
-//
-// Owns everything that moves without the player: the fish population and
-// their wander / investigate / flee behaviour, the dusk-to-dawn clock, the
-// weather front, bubbles, plankton and splash particles. The game state
-// asks the ocean who is near the bait; the renderer asks where everything
-// is. Fish are plain objects so the shot-staging autopilot can pose them.
-
+// ocean.js — the living water: fish population and behaviour, dusk-to-dawn
+// clock, weather front, tide, plankton, splash particles.
 import { SPECIES, WEATHERS } from './species.js';
+import { TIDE_BY_ID } from './expeditions.js';
 import { clamp, lerp } from './seeded-random.js';
 
-/** World geometry shared by simulation and renderer (canvas pixels). */
+/** World geometry (canvas pixels). */
 export const WORLD = {
-  width: 1280,
-  height: 720,
-  surfaceY: 252, // waterline
-  floorY: 692, // seabed
-  pierEndX: 308, // end of the wooden pier
-  anglerX: 196,
-  deckY: 252,
-  maxDepthM: 44,
+  width: 1280, height: 720, surfaceY: 252, floorY: 692,
+  pierEndX: 308, anglerX: 196, deckY: 252, maxDepthM: 44,
 };
 
-/** Convert metres below the surface to a canvas y. */
+const DEPTH_SPAN = WORLD.floorY - WORLD.surfaceY - 52;
 export function depthToY(metres) {
-  const t = clamp(metres / WORLD.maxDepthM, 0, 1);
-  return WORLD.surfaceY + 26 + t * (WORLD.floorY - WORLD.surfaceY - 52);
+  return WORLD.surfaceY + 26 + clamp(metres / WORLD.maxDepthM, 0, 1) * DEPTH_SPAN;
 }
-
-/** Convert a canvas y back to metres below the surface. */
 export function yToDepth(y) {
-  const t = (y - WORLD.surfaceY - 26) / (WORLD.floorY - WORLD.surfaceY - 52);
-  return clamp(t, 0, 1) * WORLD.maxDepthM;
+  return clamp((y - WORLD.surfaceY - 26) / DEPTH_SPAN, 0, 1) * WORLD.maxDepthM;
 }
 
-/**
- * One fish in the water column. `mood` drives its steering: wander (cruise
- * its band), curious (circle the bait), hooked (the fight owns it), flee
- * (bolt after a missed strike).
- */
+/** One fish; mood: wander, curious, hooked, flee. */
 export class Fish {
   constructor(species, rng) {
     this.species = species;
@@ -47,10 +28,9 @@ export class Fish {
     this.y = depthToY(this.homeDepth);
     this.dir = rng.chance(0.5) ? 1 : -1;
     this.speed = rng.range(14, 30) * (1.25 - species.size * 0.18);
-    this.phase = rng.range(0, Math.PI * 2); // tail-beat phase
+    this.phase = rng.range(0, Math.PI * 2);
     this.wobble = rng.range(0.6, 1.4);
-    this.mood = 'wander';
-    this.moodTime = 0;
+    this.mood = 'wander'; this.moodTime = 0;
     this.turnAt = rng.range(4, 12);
     this.scale = species.size * rng.range(0.85, 1.2);
     this.weightKg = rng.range(species.weight[0], species.weight[1]);
@@ -58,42 +38,34 @@ export class Fish {
     this.alpha = 1;
   }
 
-  get depthM() {
-    return yToDepth(this.y);
-  }
+  get depthM() { return yToDepth(this.y); }
 
-  /** Advance one tick. `bait` is {x, y, appeal} or null. */
-  update(dt, bait, rng) {
+  /** Advance one tick; tideShift moves the whole layer up or down. */
+  update(dt, bait, rng, tideShift = 0) {
     this.phase += dt * (this.mood === 'hooked' ? 13 : 6) * this.wobble;
     this.moodTime += dt;
     if (this.mood === 'hooked') return; // the fight moves hooked fish
-
     let targetSpeed = this.speed;
-    let targetY = depthToY(this.homeDepth) + Math.sin(this.phase * 0.35) * 9;
-
-    if (this.mood === 'curious' && bait) {
-      // Circle the bait, tightening as interest grows.
-      const dx = bait.x - this.x;
-      const dy = bait.y - this.y;
+    const layerDepth = clamp(this.homeDepth + tideShift, 1.5, 42);
+    const targetY = depthToY(layerDepth) + Math.sin(this.phase * 0.35) * 9;
+    if (this.mood === 'curious' && bait) { // circle the bait, tightening
+      const dx = bait.x - this.x; const dy = bait.y - this.y;
       const dist = Math.hypot(dx, dy) || 1;
       const orbit = 46 + Math.sin(this.moodTime * 1.7) * 14;
       if (dist > orbit) {
         this.x += (dx / dist) * this.speed * 1.7 * dt;
         this.y += (dy / dist) * this.speed * 1.7 * dt;
       } else {
-        const tangent = this.dir;
-        this.x += (-dy / dist) * tangent * this.speed * 1.25 * dt;
-        this.y += (dx / dist) * tangent * this.speed * 1.25 * dt;
+        this.x += (-dy / dist) * this.dir * this.speed * 1.25 * dt;
+        this.y += (dx / dist) * this.dir * this.speed * 1.25 * dt;
       }
       if (Math.abs(dx) > 6) this.dir = dx > 0 ? 1 : -1;
       return;
     }
-
     if (this.mood === 'flee') {
       targetSpeed = this.speed * 4.2;
       if (this.moodTime > 1.6) this.setMood('wander');
     }
-
     this.turnAt -= dt;
     if (this.turnAt <= 0) {
       this.turnAt = rng.range(5, 14);
@@ -108,29 +80,21 @@ export class Fish {
     if (this.x > 1245) { this.x = 1245; this.dir = -1; }
   }
 
-  setMood(mood) {
-    this.mood = mood;
-    this.moodTime = 0;
-  }
+  setMood(mood) { this.mood = mood; this.moodTime = 0; }
 }
 
-/**
- * The ocean itself: population, clock, weather and particles.
- * Time runs dusk (18:00) through night to dawn (06:00) over about six
- * minutes of play, then holds at a golden morning until the player rests.
- */
+/** Population, clock (dusk→dawn ≈ 6 min), weather, tide, particles. */
 export class Ocean {
   constructor(rng) {
     this.rng = rng;
-    this.fish = [];
-    this.bubbles = [];
-    this.particles = [];
-    this.plankton = [];
+    this.fish = []; this.particles = []; this.plankton = [];
     this.hour = 18.4; // 18:24, first cast at golden dusk
-    this.weather = WEATHERS[0];
-    this.weatherTimer = 75;
+    this.weather = WEATHERS[0]; this.weatherTimer = 75;
+    this.weatherLocked = false; // expeditions pin their weather
+    this.tide = TIDE_BY_ID.slack;
+    this.targetId = null; // expedition target species, if any
     this.windGust = 0;
-    this.moonPhase = rng.range(0.72, 1); // near-full moons favour legends
+    this.moonPhase = rng.range(0.72, 1);
     this.time = 0;
     this.stock();
     for (let i = 0; i < 90; i++) {
@@ -141,33 +105,35 @@ export class Ocean {
     }
   }
 
-  /** Fill the water column: commons in schools, legends as rumours. */
-  stock() {
+  /** Fill the column from a pool (all 48 free, a pier's pool on expedition):
+   * 26 fish, commons in schools, target guaranteed present threefold. */
+  stock(pool = SPECIES, targetId = null) {
     this.fish.length = 0;
-    const counts = { 1: 5, 2: 3, 3: 2, 4: 1, 5: 1 };
-    for (const species of SPECIES) {
-      const n = counts[species.rarity];
-      for (let i = 0; i < n; i++) {
-        if (species.rarity >= 4 && !this.rng.chance(0.75)) continue;
-        this.fish.push(new Fish(species, this.rng));
-      }
+    this.targetId = targetId;
+    const counts = new Map();
+    const add = (species) => {
+      this.fish.push(new Fish(species, this.rng));
+      counts.set(species.id, (counts.get(species.id) ?? 0) + 1);
+    };
+    const target = pool.find((s) => s.id === targetId);
+    if (target) { add(target); add(target); add(target); }
+    while (this.fish.length < 26) {
+      const species = this.rng.weighted(
+        pool.map((s) => [s, 1 / Math.pow(s.rarity, 1.7)]));
+      if ((counts.get(species.id) ?? 0) >= 4) continue;
+      add(species);
     }
   }
 
-  /** 0 at dusk/dawn, 1 in the deep of night. Drives palette and bites. */
+  /** 0 at dusk/dawn, 1 in the deep of night. */
   get darkness() {
     const h = this.hour;
-    if (h >= 18 && h < 20) return (h - 18) / 2; // dusk falls
+    if (h >= 18 && h < 20) return (h - 18) / 2;
     if (h >= 20 || h < 4.5) return 1;
-    if (h >= 4.5 && h < 6.5) return 1 - (h - 4.5) / 2; // dawn lifts
+    if (h >= 4.5 && h < 6.5) return 1 - (h - 4.5) / 2;
     return 0.25;
   }
-
-  get isNight() {
-    return this.darkness > 0.65;
-  }
-
-  /** Clock label like "21:47". */
+  get isNight() { return this.darkness > 0.65; }
   get clockLabel() {
     const h = Math.floor(this.hour) % 24;
     const m = Math.floor((this.hour - Math.floor(this.hour)) * 60);
@@ -176,50 +142,32 @@ export class Ocean {
 
   update(dt, bait) {
     this.time += dt;
-    // One game hour ≈ 30 real seconds; the night is the main event.
-    this.hour += dt / 30;
+    this.hour += dt / 30; // one game hour ≈ 30 real seconds
     if (this.hour >= 24) this.hour -= 24;
     if (this.hour > 6.6 && this.hour < 17.5) this.hour = 18.2; // rest to dusk
-
     this.weatherTimer -= dt;
-    if (this.weatherTimer <= 0) {
+    if (this.weatherTimer <= 0 && !this.weatherLocked) {
       this.weatherTimer = this.rng.range(70, 130);
-      const next = this.rng.weighted(
+      this.weather = this.rng.weighted(
         WEATHERS.map((w) => [w, w.id === 'calm' ? 5 : w.id === 'squall' ? 1.2 : 2.6]));
-      this.weather = next;
     }
     this.windGust = this.weather.wind *
       (0.6 + 0.4 * Math.sin(this.time * 0.7) + 0.25 * Math.sin(this.time * 2.3));
-
-    for (const fish of this.fish) fish.update(dt, bait, this.rng);
+    for (const fish of this.fish) fish.update(dt, bait, this.rng, this.tide.shift);
     this.updateParticles(dt);
-    // Ambient bubbles from the reef and the wreck.
-    if (this.rng.chance(dt * 2.2)) {
-      this.bubbles.push({
-        x: this.rng.range(420, 1230), y: this.rng.range(600, 688),
-        r: this.rng.range(1.5, 4), speed: this.rng.range(16, 34),
-        wobble: this.rng.range(0, 6),
-      });
-    }
-    for (const b of this.bubbles) {
-      b.y -= b.speed * dt;
-      b.x += Math.sin(this.time * 3 + b.wobble) * 9 * dt;
-    }
-    this.bubbles = this.bubbles.filter((b) => b.y > WORLD.surfaceY + 8);
   }
 
   updateParticles(dt) {
     for (const p of this.particles) {
       p.life -= dt;
       p.vy += (p.gravity ?? 320) * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
       if (p.drag) { p.vx *= 1 - p.drag * dt; p.vy *= 1 - p.drag * dt; }
     }
     this.particles = this.particles.filter((p) => p.life > 0);
   }
 
-  /** A burst of spray where something breaks the surface. */
+  /** Spray burst + ripple rings where something breaks the surface. */
   splash(x, y, count, power, color = '#dff4fb') {
     for (let i = 0; i < count; i++) {
       const angle = this.rng.range(-Math.PI * 0.85, -Math.PI * 0.15);
@@ -230,7 +178,6 @@ export class Ocean {
         r: this.rng.range(1.2, 3.4), color, gravity: 520,
       });
     }
-    // Expanding ripple rings ride along as flat particles.
     for (let i = 0; i < 3; i++) {
       this.particles.push({
         x, y: WORLD.surfaceY + 3, vx: 0, vy: 0, life: 0.9 + i * 0.25,
@@ -238,8 +185,7 @@ export class Ocean {
       });
     }
   }
-
-  /** Golden sparks for a landed catch or a completed quest. */
+  /** Golden sparks for a landed catch or completed expedition. */
   celebrate(x, y, count = 42) {
     const colors = ['#ffb84d', '#ffe3a3', '#7fd4e8', '#f4e7c3', '#b07fe8'];
     for (let i = 0; i < count; i++) {
@@ -254,14 +200,9 @@ export class Ocean {
     }
   }
 
-  /**
-   * Which fish could bite this bait right now? Appeal blends bait match,
-   * depth match, darkness, weather, lamp luck and rarity shyness. Returns
-   * the keenest fish plus its appeal, or null when the water is indifferent.
-   */
+  /** Keenest fish for this bait: bait/depth/dark/weather/tide/lamp blend. */
   keenestFish(bait, baitDef, lampLuck) {
-    let best = null;
-    let bestAppeal = 0;
+    let best = null; let bestAppeal = 0;
     for (const fish of this.fish) {
       if (fish.mood === 'hooked' || fish.mood === 'flee') continue;
       const s = fish.species;
@@ -270,10 +211,10 @@ export class Ocean {
       if (dist > reach) continue;
       let appeal = 1 - dist / reach;
       appeal *= s.baits.includes(baitDef.id) ? 1.5 : 0.32;
-      const depthGap = Math.abs(fish.depthM - bait.depthM);
-      appeal *= clamp(1.25 - depthGap / 16, 0.12, 1.25);
+      appeal *= clamp(1.25 - Math.abs(fish.depthM - bait.depthM) / 16, 0.12, 1.25);
       appeal *= 0.55 + s.night * this.darkness * 1.15;
-      appeal *= this.weather.bite;
+      appeal *= this.weather.bite * this.tide.bite;
+      if (s.id === this.targetId) appeal *= 1.9; // the expedition quarry
       appeal *= 1 + lampLuck;
       appeal /= 1 + (s.rarity - 1) * 0.85; // legends make you wait
       if (s.id === 'moonkoi') appeal *= this.moonPhase > 0.85 ? 1.6 : 0.25;
